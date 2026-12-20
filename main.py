@@ -68,6 +68,39 @@ OUTPUT_FILENAME = "entry.txt"
 DEFAULT_OUTPUT_DIR = "/output"
 
 
+def _control_and_spacing_problems(line):
+    """Return problems for control characters and double spaces.
+
+    A one-liner must be plain printable text: any C0/C1 control
+    character (including tab) would corrupt the single-line file
+    the grader reads, and a run of two spaces is almost always a
+    drafting typo that changes how the line renders. Each offending
+    character is named by code point and position so the failure
+    points at the exact spot instead of just saying "invalid".
+    """
+    problems = []
+
+    for index, char in enumerate(line):
+        code = ord(char)
+        # Newline / carriage-return get their own named problem in
+        # validate(); do not report them twice here.
+        if char in ("\n", "\r"):
+            continue
+        if code < 0x20 or 0x7F <= code <= 0x9F:
+            problems.append(
+                "control character U+%04X at position %d" % (code, index)
+            )
+
+    start = line.find("  ")
+    while start != -1:
+        problems.append(
+            "consecutive double spaces starting at position %d" % start
+        )
+        start = line.find("  ", start + 2)
+
+    return problems
+
+
 def validate(line):
     """Check that ``line`` is a valid one-liner entry.
 
@@ -78,32 +111,50 @@ def validate(line):
     * it must be a string,
     * it must contain no newline or carriage-return characters,
     * it must be between 1 and 160 characters long,
-    * it must contain at least one non-whitespace character, and
-    * it must not start or end with a space.
+    * it must contain at least one non-whitespace character,
+    * it must not start or end with a space,
+    * it must contain no control characters, and
+    * it must contain no consecutive double spaces.
     """
     problems = []
 
     if not isinstance(line, str):
         return ["line is not a string: %r" % (line,)]
 
-    if "\n" in line or "\r" in line:
-        problems.append("line contains a newline character")
+    for index, char in enumerate(line):
+        if char in ("\n", "\r"):
+            problems.append(
+                "%s character at position %d; a one-liner must be "
+                "a single line" % ("newline" if char == "\n" else "carriage-return", index)
+            )
 
     if len(line) < MIN_LENGTH:
         problems.append(
-            "line is %d characters; minimum is %d" % (len(line), MIN_LENGTH)
+            "line is %d characters; minimum is %d (short by %d)"
+            % (len(line), MIN_LENGTH, MIN_LENGTH - len(line))
         )
 
     if len(line) > MAX_LENGTH:
         problems.append(
-            "line is %d characters; maximum is %d" % (len(line), MAX_LENGTH)
+            "line is %d characters; maximum is %d (over by %d)"
+            % (len(line), MAX_LENGTH, len(line) - MAX_LENGTH)
         )
 
     if not line.strip():
-        problems.append("line is empty or all whitespace")
+        problems.append(
+            "line is empty or all whitespace (%d characters, none printable)"
+            % len(line)
+        )
 
-    if line != line.strip(" "):
-        problems.append("line has a leading or trailing space")
+    if line.startswith(" "):
+        problems.append("line starts with a space at position 0")
+
+    if line.endswith(" ") and len(line) > 1:
+        problems.append(
+            "line ends with a space at position %d" % (len(line) - 1)
+        )
+
+    problems.extend(_control_and_spacing_problems(line))
 
     return problems
 
@@ -139,25 +190,60 @@ def write_entry(line, directory):
     return path
 
 
-def main():
+def main(argv=None):
     """Validate the line, write the entry file, and report success.
 
     On validation failure every problem is printed to stderr and
     the program exits 1 without writing anything. On success the
     line, its character count, and the output path are printed to
     stdout and the program exits 0.
+
+    ``--self-test`` validates the line and prints OK without
+    writing anything, so the entry can be checked without touching
+    the output directory. Any other argument is an error (exit 2).
     """
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args not in ([], ["--self-test"]):
+        print(
+            "error: unknown argument(s): %s (only --self-test is supported)"
+            % " ".join(args),
+            file=sys.stderr,
+        )
+        return 2
+
     problems = validate(LINE)
     if problems:
         for problem in problems:
             print("error: %s" % problem, file=sys.stderr)
         return 1
 
+    if args == ["--self-test"]:
+        print(
+            "OK: %d/%d characters, line is valid" % (len(LINE), MAX_LENGTH)
+        )
+        return 0
+
     directory = output_directory()
-    path = write_entry(LINE, directory)
+    if os.path.exists(directory) and not os.path.isdir(directory):
+        print(
+            "error: OUTPUT_DIR %r exists and is not a directory" % directory,
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        path = write_entry(LINE, directory)
+    except OSError as exc:
+        print(
+            "error: could not write entry to %r: %s" % (directory, exc),
+            file=sys.stderr,
+        )
+        return 1
 
     print(LINE)
-    print("characters: %d" % len(LINE))
+    print(
+        "characters: %d/%d characters (%d remaining)"
+        % (len(LINE), MAX_LENGTH, MAX_LENGTH - len(LINE))
+    )
     print("written to: %s" % path)
     return 0
 
